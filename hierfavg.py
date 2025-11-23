@@ -1,6 +1,7 @@
 # Flow of the algorithm
 # Client update(t_1) -> Edge Aggregate(t_2) -> Cloud Aggregate(t_3)
 
+import json
 from options import args_parser
 from tensorboardX import SummaryWriter
 import torch
@@ -180,6 +181,18 @@ def fast_all_clients_test(v_test_loader, global_nn, device):
             correct_all += (predicts == labels).sum().item()
     return correct_all, total_all
 
+
+def persist_global_atlas(global_atlas, output_dir, round_idx):
+    if not global_atlas:
+        return None
+    if not output_dir:
+        return None
+    os.makedirs(output_dir, exist_ok=True)
+    atlas_path = os.path.join(output_dir, f'global_atlas_round{round_idx}.json')
+    with open(atlas_path, 'w') as f:
+        json.dump(global_atlas, f)
+    return atlas_path
+
 def initialize_global_nn(args):
     if args.dataset == 'mnist':
         if args.model == 'lenet':
@@ -318,7 +331,11 @@ def HierFAVG(args):
                     clients[selected_cid].sync_with_edgeserver()
                     client_loss += clients[selected_cid].local_update(num_iter=args.num_local_update,
                                                                       device = device)
-                    clients[selected_cid].send_to_edgeserver(edge)
+                    clients[selected_cid].send_to_edgeserver(
+                        edge,
+                        include_gmm=bool(args.enable_atlas),
+                        max_batches=args.gmm_max_batches,
+                    )
                 edge_loss[i] = client_loss
                 edge_sample[i] = sum(edge.sample_registration.values())
 
@@ -336,12 +353,24 @@ def HierFAVG(args):
                           avg_acc,
                           num_comm * args.num_edge_aggregation + num_edgeagg + 1)
 
+        # Optionally forward Local Atlases to the cloud for statistical aggregation
+        if args.enable_atlas:
+            for edge in edges:
+                edge.send_atlas_to_cloudserver(cloud)
+
         # Now begin the cloud aggregation
         for edge in edges:
             edge.send_to_cloudserver(cloud)
         cloud.aggregate(args)
         for edge in edges:
             cloud.send_to_edge(edge)
+
+        if args.enable_atlas:
+            global_atlas = cloud.build_global_atlas()
+            persist_global_atlas(global_atlas, args.atlas_output_dir, num_comm + 1)
+            for edge in edges:
+                cloud.send_global_atlas(edge)
+                edge.broadcast_global_atlas(clients)
 
         global_nn.load_state_dict(state_dict = copy.deepcopy(cloud.shared_state_dict))
         global_nn.train(False)

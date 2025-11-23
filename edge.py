@@ -36,11 +36,17 @@ class Edge():
         self.all_trainsample_num = 0
         self.shared_state_dict = shared_layers.state_dict()
         self.clock = []
+        self.gmm_buffer = {}
+        self.local_atlas = None
+        self.global_atlas = None
 
     def refresh_edgeserver(self):
         self.receiver_buffer.clear()
         del self.id_registration[:]
         self.sample_registration.clear()
+        self.gmm_buffer.clear()
+        self.local_atlas = None
+        self.global_atlas = None
         return None
 
     def client_register(self, client):
@@ -51,6 +57,30 @@ class Edge():
     def receive_from_client(self, client_id, cshared_state_dict):
         self.receiver_buffer[client_id] = cshared_state_dict
         return None
+
+    def receive_client_gmm(self, client_id, gmm_stats):
+        self.gmm_buffer[client_id] = gmm_stats
+        return None
+
+    def build_local_atlas(self):
+        """Aggregate received client GMMs into a Local Atlas.
+
+        The atlas is a dictionary capturing the contributing clients and their
+        serialized mixture statistics. It also records the unique classes
+        observed across participating clients to help downstream knowledge
+        tracking at the cloud.
+        """
+        atlas_entries = [stats for stats in self.gmm_buffer.values() if stats]
+        classes_covered = set()
+        for stats in atlas_entries:
+            classes_covered.update(stats.get('classes_seen', []))
+        self.local_atlas = {
+            'edge_id': self.id,
+            'num_clients': len(atlas_entries),
+            'classes_covered': sorted(classes_covered),
+            'client_gmms': atlas_entries,
+        }
+        return self.local_atlas
 
     def aggregate(self, args):
         """
@@ -73,7 +103,31 @@ class Edge():
                                     self.shared_state_dict))
         return None
 
+    def send_atlas_to_cloudserver(self, cloud):
+        """Transmit the Local Atlas to the cloud server.
+
+        The atlas is (re)built to ensure it reflects the latest buffered client
+        statistics before being forwarded.
+        """
+        if self.local_atlas is None:
+            self.build_local_atlas()
+        cloud.receive_edge_atlas(edge_id=self.id,
+                                 atlas=copy.deepcopy(self.local_atlas))
+        return None
+
     def receive_from_cloudserver(self, shared_state_dict):
         self.shared_state_dict = shared_state_dict
+        return None
+
+    def receive_global_atlas(self, global_atlas):
+        self.global_atlas = global_atlas
+        return None
+
+    def broadcast_global_atlas(self, clients):
+        """Push the Global Atlas down to all clients under this edge."""
+        if not self.global_atlas:
+            return None
+        for cid in self.cids:
+            clients[cid].receive_global_atlas(copy.deepcopy(self.global_atlas))
         return None
 
