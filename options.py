@@ -145,6 +145,36 @@ def args_parser():
         help='under artificial non-iid distribution, the classes per client'
     )
     parser.add_argument(
+        '--dirichlet_alpha',
+        type=float,
+        default=0.0,
+        help='Dirichlet alpha for label distribution; >0 enables Dirichlet split'
+    )
+    parser.add_argument(
+        '--gmm_components',
+        type=int,
+        default=5,
+        help='Number of Gaussian components to fit for local client mixtures'
+    )
+    parser.add_argument(
+        '--enable_atlas',
+        type=int,
+        default=0,
+        help='Enable client GMM extraction, atlas aggregation, and broadcast'
+    )
+    parser.add_argument(
+        '--gmm_max_batches',
+        type=int,
+        default=None,
+        help='Optional cap on batches to use when fitting local client GMMs'
+    )
+    parser.add_argument(
+        '--atlas_output_dir',
+        type=str,
+        default='artifacts/atlases',
+        help='Folder to persist serialized Global Atlas snapshots for visualization'
+    )
+    parser.add_argument(
         '--gpu',
         type = int,
         default=0,

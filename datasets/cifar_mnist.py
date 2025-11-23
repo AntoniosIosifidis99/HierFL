@@ -15,6 +15,17 @@ from torchvision import datasets
 from torch.utils.data import DataLoader, Dataset
 from options import args_parser
 
+
+def _get_labels(dataset, is_train=True):
+    """Return labels for a torchvision dataset across versions."""
+    if hasattr(dataset, "targets"):
+        return np.array(dataset.targets)
+    if is_train and hasattr(dataset, "train_labels"):
+        return np.array(dataset.train_labels)
+    if (not is_train) and hasattr(dataset, "test_labels"):
+        return np.array(dataset.test_labels)
+    raise AttributeError("Dataset does not expose labels via known attributes")
+
 class DatasetSplit(Dataset):
 
     def __init__(self, dataset, idxs):
@@ -125,6 +136,36 @@ def niid_esize_split(dataset, args, kwargs, is_shuffle = True):
         data_loaders[i] = DataLoader(DatasetSplit(dataset, dict_users[i]),
                                     batch_size = args.batch_size,
                                     shuffle = is_shuffle, **kwargs)
+    return data_loaders
+
+
+def dirichlet_split(dataset, args, kwargs, is_shuffle = True):
+    data_loaders = [0] * args.num_clients
+    labels = _get_labels(dataset, is_train=is_shuffle)
+    num_classes = len(np.unique(labels))
+    idxs = np.arange(len(dataset))
+    client_indices = [[] for _ in range(args.num_clients)]
+
+    for cls in range(num_classes):
+        cls_indices = idxs[labels == cls]
+        if is_shuffle:
+            np.random.shuffle(cls_indices)
+        proportions = np.random.dirichlet(np.repeat(args.dirichlet_alpha, args.num_clients))
+        split_points = (np.cumsum(proportions) * len(cls_indices)).astype(int)[:-1]
+        cls_split = np.split(cls_indices, split_points)
+        for client_id, idx_split in enumerate(cls_split):
+            client_indices[client_id].extend(idx_split.tolist())
+
+    for client_id, idx_list in enumerate(client_indices):
+        if is_shuffle:
+            np.random.shuffle(idx_list)
+        data_loaders[client_id] = DataLoader(
+            DatasetSplit(dataset, idx_list),
+            batch_size=args.batch_size,
+            shuffle=is_shuffle,
+            **kwargs,
+        )
+
     return data_loaders
 
 def niid_esize_split_train(dataset, args, kwargs, is_shuffle = True):
@@ -285,7 +326,9 @@ def split_data(dataset, args, kwargs, is_shuffle = True):
     """
     return dataloaders
     """
-    if args.iid == 1:
+    if getattr(args, "dirichlet_alpha", 0) and args.dirichlet_alpha > 0:
+        data_loaders = dirichlet_split(dataset, args, kwargs, is_shuffle)
+    elif args.iid == 1:
         data_loaders = iid_esize_split(dataset, args, kwargs, is_shuffle)
     elif args.iid == 0:
         data_loaders = niid_esize_split(dataset, args, kwargs, is_shuffle)
